@@ -12,7 +12,12 @@ description: Always apply the [공통 전제] (common premise & technical constr
 - **NAS**: Synology DS718+ (Intel J3455, VA-API). 프로젝트 경로 `/volume1/docker/stackchan-cctv/`
 - **NAS 접속**: 로컬 SSH 별칭 `nas`만 사용한다. 자격 증명·IP·비밀번호를 코드/문서/응답에 쓰지 않는다.
 - **설정 분리**: CoreS3 주소·포트는 하드코딩하지 말고 환경변수/`.env`로 받는다 (`CORES3_IP`, `CORES3_HTTP_PORT` 등).
-- **Git 정책**: 커밋/푸시/태그는 사용자가 명시적으로 요청할 때만 한다.
+- **Git 정책**:
+  - 기능(`Fxx`) 구현 시작 시 `feat/Fxx-<짧은이름>` 브랜치를 생성해 작업한다 (예: `feat/F00-cores3-cctv`, `feat/F01-nas-stack`). 의존 기능이 있으면 선행 브랜치가 머지된 기준 브랜치에서 분기하거나, 미머지 상태일 경우 선행 브랜치에서 분기하고 이를 완료 보고에 명시한다.
+  - 각 기능(`Fxx`)의 구현과 빌드·단위 테스트 검증이 모두 통과하면, 해당 기능 변경 파일만 명시적으로 스테이징(`git add <파일>`)해 적절한 커밋 메시지(예: `feat(F00): ...`, `fix(F00): ...`)와 변경 요약을 적어 자동으로 `git commit`한다.
+  - `.env`, 자격 증명, `__pycache__`, 빌드 산출물, 범위 밖 변경 파일은 커밋에서 제외한다.
+  - `/swarm` 등 병렬 작업 시에는 워커가 직접 `git checkout`/`git commit`하지 않고, 검증 완료 후 coordinator가 기능별 브랜치를 순차 생성·커밋해 파일/index lock 충돌을 방지한다. (독립 worktree 사용 시 untracked `.agents/` 미복사 주의)
+  - `git push`, 태그, 기준 브랜치로의 머지는 사용자가 명시적으로 요청할 때만 한다.
 - **단일 범위**: 한 번에 요청된 기능 하나만 구현하고, 범위 밖 파일은 건드리지 않는다.
 - **빌드·테스트 검증**:
   - 기능 구현 시 반드시 `.agents/docs/unit_test_design.md`에서 해당 기능(`Fxx`)의 단위 테스트 케이스 및 상태 충돌 시나리오를 확인하고, **단위 테스트 코드 작성 및 실행까지 함께 포함**해 완료한다.
