@@ -1,0 +1,27 @@
+api:
+  listen: ":1984"
+
+rtsp:
+  listen: ":8554"
+
+log:
+  level: info
+  rtsp: info
+
+streams:
+  # Single MJPEG ingest from CoreS3. Shared by both RTSP transcode and
+  # zero-decode snapshot polling (/api/frame.jpeg?src=stackchan_raw_video).
+  stackchan_raw_video:
+    - "http://${CORES3_IP}:${CORES3_VIDEO_PORT}/stream/mjpeg"
+
+  # Primary RTSP stream for Synology Surveillance Station
+  # Uses DS718+ Intel Quick Sync (VA-API) for low-CPU H.264 transcoding
+  # and combines shared MJPEG video + CoreS3 16kHz mono PCM WAV.
+  stackchan:
+    - "ffmpeg:stackchan_raw_video#video=h264#hardware=vaapi"
+    - "ffmpeg:http://${CORES3_IP}:${CORES3_AUDIO_PORT}/stream/audio#audio=aac#raw=-ar 16000 -ac 1"
+
+  # Fallback software-transcoded profile (use if /dev/dri is not mounted)
+  stackchan_sw:
+    - "ffmpeg:stackchan_raw_video#video=h264#raw=-preset ultrafast -tune zerolatency"
+    - "ffmpeg:http://${CORES3_IP}:${CORES3_AUDIO_PORT}/stream/audio#audio=aac#raw=-ar 16000 -ac 1"
