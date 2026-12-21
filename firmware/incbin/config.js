@@ -338,14 +338,22 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   async function loadConfig() {
-    try {
-      const res = await fetch('/config', { cache: 'no-store' });
-      const text = await readTextResponse(res);
-      applyConfig(JSON.parse(text));
-      showStatus('Loaded.');
-    } catch (err) {
-      showError('Load failed: ' + err.message);
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch('/config', { cache: 'no-store' });
+        const text = await readTextResponse(res);
+        applyConfig(JSON.parse(text));
+        showStatus('Loaded.');
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) {
+          await new Promise(function (resolve) { setTimeout(resolve, 250 * (attempt + 1)); });
+        }
+      }
     }
+    showError('Load failed: ' + (lastErr ? lastErr.message : 'unknown error'));
   }
 
   document.querySelectorAll('[data-toggle-secret]').forEach(function (button) {

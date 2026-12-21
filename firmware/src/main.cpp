@@ -872,7 +872,7 @@ void loop()
     if(isWebServerEnabled){
       web_server_handle_client();
     }
-    delay(10);
+    delay(2);
     return;
   }
   mod->idle();

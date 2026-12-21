@@ -269,7 +269,35 @@ void handleRoot() {
 }
 
 void handle_config_html() {
-  server.send_P(200, "text/html", (const char*)config_html, (size_t)sizeof_config_html);
+  static const char kScriptTag[] = "<script src=\"/config.js\" defer></script>";
+  static const char kOpenTag[] = "<script>\n";
+  static const char kCloseTag[] = "\n</script>";
+  const size_t html_len = (size_t)sizeof_config_html;
+  const size_t js_len = (size_t)sizeof_config_js;
+  const size_t tag_len = sizeof(kScriptTag) - 1;
+  const char* html_ptr = (const char*)config_html;
+  const char* tag_pos = nullptr;
+  for(size_t i = 0; i + tag_len <= html_len; ++i){
+    if(memcmp(html_ptr + i, kScriptTag, tag_len) == 0){
+      tag_pos = html_ptr + i;
+      break;
+    }
+  }
+  if(tag_pos == nullptr){
+    server.send_P(200, "text/html", html_ptr, html_len);
+    return;
+  }
+  // Inline config.js at serve time so ESP32WebServer handles the page in a single request.
+  const size_t prefix_len = (size_t)(tag_pos - html_ptr);
+  const size_t suffix_len = html_len - prefix_len - tag_len;
+  const size_t total_len = prefix_len + (sizeof(kOpenTag) - 1) + js_len + (sizeof(kCloseTag) - 1) + suffix_len;
+  server.setContentLength(total_len);
+  server.send(200, "text/html", "");
+  server.sendContent_P(html_ptr, prefix_len);
+  server.sendContent_P(kOpenTag, sizeof(kOpenTag) - 1);
+  server.sendContent_P((const char*)config_js, js_len);
+  server.sendContent_P(kCloseTag, sizeof(kCloseTag) - 1);
+  server.sendContent_P(tag_pos + tag_len, suffix_len);
 }
 
 void handle_config_js() {
