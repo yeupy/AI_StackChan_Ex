@@ -456,6 +456,10 @@ esp_err_t mjpegStreamHandler(httpd_req_t* req) {
   if (self == nullptr) {
     return ESP_FAIL;
   }
+  if (!self->isCameraReady()) {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    return httpd_resp_sendstr(req, "Camera not ready");
+  }
 
   setTcpNoDelay(req);
   httpd_resp_set_type(req, kMjpegContentType);
@@ -464,7 +468,12 @@ esp_err_t mjpegStreamHandler(httpd_req_t* req) {
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
 
   self->setMjpegStreaming(true, false);
+  const size_t boundary_len = strlen(kMjpegBoundary);
   char part_header[96];
+  uint8_t* tx_buf = nullptr;
+  size_t tx_cap = 0;
+  uint32_t consecutive_capture_fails = 0;
+  constexpr uint32_t kMaxConsecutiveCaptureFails = 50;
   esp_err_t res = ESP_OK;
 
   while (true) {
@@ -477,20 +486,58 @@ esp_err_t mjpegStreamHandler(httpd_req_t* req) {
     size_t jpg_len = 0;
     uint32_t encode_ms = 0;
     if (!self->captureJpeg(&jpg_buf, &jpg_len, &encode_ms)) {
+      ++consecutive_capture_fails;
+      if (!self->isCameraReady() ||
+          consecutive_capture_fails >= kMaxConsecutiveCaptureFails) {
+        Serial.printf("[CCTV] MJPEG aborting after %u capture failures\n",
+                      consecutive_capture_fails);
+        res = ESP_FAIL;
+        break;
+      }
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
+    consecutive_capture_fails = 0;
+
+    int hlen = snprintf(part_header, sizeof(part_header), kMjpegPartFmt,
+                        static_cast<unsigned>(jpg_len));
+    const size_t header_len =
+        (hlen > 0 && static_cast<size_t>(hlen) < sizeof(part_header))
+            ? static_cast<size_t>(hlen)
+            : 0;
+    const size_t total_len = boundary_len + header_len + jpg_len;
+
+    if (header_len > 0 && total_len > tx_cap) {
+      const size_t new_cap = total_len + 1024U;
+      uint8_t* new_buf = static_cast<uint8_t*>(
+          heap_caps_malloc(new_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      if (new_buf == nullptr) {
+        new_buf = static_cast<uint8_t*>(malloc(new_cap));
+      }
+      if (new_buf != nullptr) {
+        free(tx_buf);
+        tx_buf = new_buf;
+        tx_cap = new_cap;
+      }
+    }
 
     const int64_t send_start_us = esp_timer_get_time();
-    res = httpd_resp_send_chunk(req, kMjpegBoundary, strlen(kMjpegBoundary));
-    if (res == ESP_OK) {
-      int hlen = snprintf(part_header, sizeof(part_header), kMjpegPartFmt,
-                          static_cast<unsigned>(jpg_len));
-      res = httpd_resp_send_chunk(req, part_header, static_cast<size_t>(hlen));
-    }
-    if (res == ESP_OK) {
-      res = httpd_resp_send_chunk(req, reinterpret_cast<const char*>(jpg_buf),
-                                  jpg_len);
+    if (header_len > 0 && tx_buf != nullptr && total_len <= tx_cap) {
+      // Coalesce boundary, header, and JPEG into one chunk to avoid 3 tiny TCP_NODELAY packets.
+      memcpy(tx_buf, kMjpegBoundary, boundary_len);
+      memcpy(tx_buf + boundary_len, part_header, header_len);
+      memcpy(tx_buf + boundary_len + header_len, jpg_buf, jpg_len);
+      res = httpd_resp_send_chunk(req, reinterpret_cast<const char*>(tx_buf),
+                                  total_len);
+    } else {
+      res = httpd_resp_send_chunk(req, kMjpegBoundary, boundary_len);
+      if (res == ESP_OK && header_len > 0) {
+        res = httpd_resp_send_chunk(req, part_header, header_len);
+      }
+      if (res == ESP_OK) {
+        res = httpd_resp_send_chunk(req, reinterpret_cast<const char*>(jpg_buf),
+                                    jpg_len);
+      }
     }
     const int64_t send_end_us = esp_timer_get_time();
     free(jpg_buf);
@@ -514,6 +561,7 @@ esp_err_t mjpegStreamHandler(httpd_req_t* req) {
     vTaskDelay(pdMS_TO_TICKS(delay_ms));
   }
 
+  free(tx_buf);
   self->setMjpegStreaming(false, true);
   return res;
 }
