@@ -22,6 +22,10 @@
 #include "mod/VolumeSetting/VolumeSettingMod.h"
 #include "mod/QRdisplay/QRdisplayMod.h"
 #include "mod/EspNowRemote/EspNowRemoteMod.h"
+#ifdef CCTV_IDLE_MODE
+#include "mod/CctvIdle/CctvIdleMod.h"
+#include "driver/CctvStreamer.h"
+#endif
 
 #include "driver/PlayMP3.h"   //lipSync
 #include "driver/TapDetect.h"
@@ -250,6 +254,44 @@ bool Wifi_connection_check() {
   return true;
 }
 
+#ifdef CCTV_IDLE_MODE
+static bool s_wifi_event_registered = false;
+static bool s_wifi_ever_connected = false;
+static bool s_wifi_was_disconnected = false;
+static uint32_t s_last_battery_check_ms = 0;
+
+static void cctv_wifi_event_handler(WiFiEvent_t event, WiFiEventInfo_t info)
+{
+  (void)info;
+  if(event == ARDUINO_EVENT_WIFI_STA_GOT_IP){
+    if(s_wifi_ever_connected && s_wifi_was_disconnected){
+      cctv_streamer.noteWifiReconnect();
+    }
+    s_wifi_ever_connected = true;
+    s_wifi_was_disconnected = false;
+  }else if(event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED){
+    if(s_wifi_ever_connected){
+      s_wifi_was_disconnected = true;
+      cctv_streamer.noteWifiDisconnect();
+    }
+  }
+}
+
+static void cctv_update_battery_status()
+{
+  enterMutexI2C();
+  int32_t batteryLevel = M5.Power.getBatteryLevel();
+  bool charging = M5.Power.isCharging();
+  exitMutexI2C();
+  if((batteryLevel < 95) && (batteryLevel != 0)){
+    avatar.setBatteryIcon(true);
+    avatar.setBatteryStatus(charging, batteryLevel);
+  }else{
+    avatar.setBatteryIcon(false);
+  }
+}
+#endif
+
 bool connect_wifi_from_yaml(wifi_s* wifi_info)
 {
   if(wifi_info == nullptr || wifi_info->ssid.length() == 0){
@@ -258,11 +300,47 @@ bool connect_wifi_from_yaml(wifi_s* wifi_info)
   }
 
   Serial.printf("Connecting to WiFi SSID: %s\n", wifi_info->ssid.c_str());
+#ifdef CCTV_IDLE_MODE
+  if(!s_wifi_event_registered){
+    WiFi.onEvent(cctv_wifi_event_handler);
+    s_wifi_event_registered = true;
+  }
+  WiFi.persistent(false);
+  WiFi.disconnect(false, false);
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+
+  // Never call WiFi.scanNetworks() in CCTV mode.
+  const unsigned long retry_timeouts_ms[2] = {12000UL, 15000UL};
+  for(int attempt = 0; attempt < 2; attempt++){
+    Serial.printf("[CCTV] WiFi connect attempt %d/2 (timeout %lus)\n",
+                  attempt + 1, retry_timeouts_ms[attempt] / 1000UL);
+    WiFi.begin(wifi_info->ssid.c_str(), wifi_info->password.c_str());
+    unsigned long start_millis = millis();
+    while(WiFi.status() != WL_CONNECTED){
+      M5.Display.print(".");
+      Serial.print(".");
+      delay(500);
+      if((millis() - start_millis) >= retry_timeouts_ms[attempt]){
+        break;
+      }
+    }
+    if(WiFi.status() == WL_CONNECTED){
+      WiFi.setSleep(false);
+      return true;
+    }
+    WiFi.disconnect(false, false);
+    delay(500);
+  }
+  return false;
+#else
   WiFi.disconnect();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
   WiFi.begin(wifi_info->ssid.c_str(), wifi_info->password.c_str());
   return Wifi_connection_check();
+#endif
 }
 
 WifiFallbackMode select_wifi_fallback_mode()
@@ -434,6 +512,12 @@ void time_sync(const char* ntpsrv, long gmt_offset, int daylight_offset) {
 ModBase* init_mod(void)
 {
   ModBase* mod;
+#ifdef CCTV_IDLE_MODE
+  add_mod(new CctvIdleMod());
+  mod = get_current_mod();
+  mod->init();
+  return mod;
+#else
   if(!isOffline || robot->isAllOfflineService()){
 #if defined(REALTIME_API)
     add_mod(new RealtimeAiMod(isOffline));
@@ -450,6 +534,7 @@ ModBase* init_mod(void)
   mod = get_current_mod();
   mod->init();
   return mod;
+#endif
 }
 
 
@@ -594,7 +679,13 @@ void setup()
   //auto brightness = M5.Display.getBrightness();
   //Serial.printf("Brightness: %d\n", brightness);
 
+#ifdef CCTV_IDLE_MODE
+  enterMutexI2C();
   init_mic_spk();
+  exitMutexI2C();
+#else
+  init_mic_spk();
+#endif
 
   //ヒープメモリ残量確認(デバッグ用)
   //Serial.println("Heap check: After mic and speaker initialization");
@@ -670,6 +761,7 @@ void setup()
     init_web_server();
     isWebServerEnabled = true;
 
+#ifndef CCTV_IDLE_MODE
     //ヒープメモリ残量確認(デバッグ用)
     //Serial.println("Heap check: After Web server initialization");
     //check_heap_largest_free_block();
@@ -685,11 +777,14 @@ void setup()
 
     //時刻同期
     time_sync(NTPSRV, GMT_OFFSET, DAYLIGHT_OFFSET);
+#endif
   }
 
   robot = new Robot(system_config);
   
+#ifndef CCTV_IDLE_MODE
   mp3_init();
+#endif
 
   //mod設定
   init_mod();
@@ -711,10 +806,20 @@ void setup()
     show_config_portal_avatar_qr();
   }
 
+#ifdef CCTV_IDLE_MODE
+  avatar.setExpression(Expression::Neutral);
+  avatar.setSpeechFont(&fonts::efontJA_16);
+  if(!isOffline){
+    cctv_streamer.begin();
+  }
+  cctv_update_battery_status();
+  s_last_battery_check_ms = millis();
+#else
   avatar.addTask(lipSync, "lipSync", 2048, 2);
   avatar.addTask(servo, "servo", 2048);
   avatar.addTask(battery_check, "battery_check", 2048);
   avatar.setSpeechFont(&fonts::efontJA_16);
+#endif
 
   Serial.printf("Speaker volume (yaml): %d\n", system_config.getExConfig().audio.speaker_volume);
   if(0 != system_config.getExConfig().audio.speaker_volume){
@@ -750,7 +855,17 @@ END:
 void loop()
 {
   //get_elapsed_time_micro("loop() start");
+#ifdef CCTV_IDLE_MODE
+  enterMutexI2C();
   M5.update();
+  exitMutexI2C();
+  if((millis() - s_last_battery_check_ms) >= 60000UL){
+    cctv_update_battery_status();
+    s_last_battery_check_ms = millis();
+  }
+#else
+  M5.update();
+#endif
   //get_elapsed_time_micro("M5.update time");
   ModBase* mod = get_current_mod();
   if(mod == nullptr){
@@ -798,6 +913,7 @@ void loop()
       mod->display_touched(t.x, t.y);
     }
 
+#ifndef CCTV_IDLE_MODE
     if (t.wasFlicked())
     {
       int16_t dx = t.distanceX();
@@ -816,6 +932,7 @@ void loop()
         }
       }
     }
+#endif
   }
 #endif
 
@@ -838,9 +955,13 @@ void loop()
   if(isWebServerEnabled){
     web_server_handle_client();
   }
+#ifdef CCTV_IDLE_MODE
+  delay(5);
+#else
   if(!isOffline){
     ftpSrv.handleFTP();
   }
+#endif
 
   //get_elapsed_time_micro("Web event process time");
   

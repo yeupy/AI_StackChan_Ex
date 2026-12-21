@@ -1,4 +1,5 @@
 #include "Robot.h"
+#include "share/Mutex.h"
 #include "tts/WebVoiceVoxTTS.h"
 #include "tts/ElevenLabsTTS.h"
 #include "tts/OpenAITTS.h"
@@ -60,26 +61,47 @@ void asyncTtsStreamTask(void *arg) {
 
 Robot::Robot(StackchanExConfig& config) : m_config(config)
 {
+  llm = nullptr;
+  tts = nullptr;
+  stt = nullptr;
+  asyncPlaying = false;
+
   // Servo setting
   //
 #ifdef USE_SERVO
   servo = new ServoCustom();
+#ifdef CCTV_IDLE_MODE
+  enterMutexI2C();
+#endif
   servo->begin(config.getServoInfo(AXIS_X)->pin, config.getServoInfo(AXIS_X)->start_degree,
               config.getServoInfo(AXIS_X)->offset,
               config.getServoInfo(AXIS_Y)->pin, config.getServoInfo(AXIS_Y)->start_degree,
               config.getServoInfo(AXIS_Y)->offset,
               (ServoType)config.getServoType(),
               &M5.In_I2C);
+#ifdef CCTV_IDLE_MODE
+  exitMutexI2C();
+#endif
 #endif
 
   // TakaoBase setting 
   //
   // 設定ファイルのTakaoBaseがtrueの場合に、TakaoBaseのUSBからの給電でバッテリーを充電できるようにする
   // ただし、この設定ではバッテリーからの給電／横のUSBからの給電ではサーボが動かない
+#ifdef CCTV_IDLE_MODE
+  enterMutexI2C();
+#endif
   M5.Power.setExtOutput(!config.getUseTakaoBase());
+#ifdef CCTV_IDLE_MODE
+  exitMutexI2C();
+#endif
 
   // AI service setting
   //
+#ifdef CCTV_IDLE_MODE
+  return;
+#endif
+
 #if defined(REALTIME_API)
   //LLM setting
   initRtLLM(config);
@@ -123,7 +145,11 @@ Robot::Robot(StackchanExConfig& config) : m_config(config)
 
 bool Robot::isAllOfflineService()
 {
+#ifdef CCTV_IDLE_MODE
+  return true;
+#else
   return llm->isOfflineService && stt->isOfflineService && tts->isOfflineService;
+#endif
 }
 
 void Robot::initLLM(StackchanExConfig& config){
@@ -301,6 +327,10 @@ void Robot::initTTS(StackchanExConfig& config){
 
 void Robot::speech(String text)
 {
+#ifdef CCTV_IDLE_MODE
+  (void)text;
+  return;
+#endif
 #ifdef GPTLIVE_FULL_DUPLEX
   Serial.println("[FD] Separate TTS is disabled in the full-duplex experiment");
   return;
@@ -330,11 +360,21 @@ void Robot::invokeAsyncTtsStreamTask(void)
 
 String Robot::listen()
 {
+#ifdef CCTV_IDLE_MODE
+  return String("");
+#else
   String ret = stt->speech_to_text();
   return ret;
+#endif
 }
 
 void Robot::chat(String text, const char *base64_buf)
 {
+#ifdef CCTV_IDLE_MODE
+  (void)text;
+  (void)base64_buf;
+  return;
+#else
   llm->chat(text, base64_buf);
+#endif
 }

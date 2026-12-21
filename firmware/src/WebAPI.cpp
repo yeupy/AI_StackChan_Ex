@@ -8,6 +8,9 @@
 #include "llm/ChatGPT/ChatGPT.h"
 #include "llm/ChatGPT/FunctionCall.h"
 #include "Robot.h"
+#ifdef CCTV_IDLE_MODE
+#include "driver/CctvStreamer.h"
+#endif
 
 using namespace m5avatar;
 extern Avatar avatar;
@@ -570,6 +573,93 @@ void handle_config_restart() {
   ESP.restart();
 }
 
+#ifdef CCTV_IDLE_MODE
+void handle_cctv_metrics() {
+  server.send(200, "application/json", cctv_streamer.buildMetricsJson());
+}
+
+void handle_cctv_metrics_reset() {
+  cctv_streamer.resetMetrics();
+  server.send(200, "application/json", String("{\"ok\":true}"));
+}
+
+void handle_cctv_stream_config() {
+  String body = server.arg("plain");
+  if(body.length() == 0){
+    server.send(400, "application/json", String("{\"ok\":false,\"status\":\"rejected\",\"error\":\"empty body\"}"));
+    return;
+  }
+
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, body);
+  if(err){
+    server.send(400, "application/json", String("{\"ok\":false,\"status\":\"rejected\",\"error\":\"invalid json\"}"));
+    return;
+  }
+
+  cctv_logic::StreamConfigRequest req;
+  if(!doc["fps"].isNull()){
+    if(!doc["fps"].is<int>()){
+      server.send(400, "application/json", String("{\"ok\":false,\"status\":\"rejected\",\"error\":\"fps must be an integer\"}"));
+      return;
+    }
+    req.has_fps = true;
+    req.fps = doc["fps"].as<int>();
+  }
+  if(!doc["quality"].isNull()){
+    if(!doc["quality"].is<int>()){
+      server.send(400, "application/json", String("{\"ok\":false,\"status\":\"rejected\",\"error\":\"quality must be an integer\"}"));
+      return;
+    }
+    req.has_quality = true;
+    req.quality = doc["quality"].as<int>();
+  }
+  if(!doc["resolution"].isNull()){
+    if(!doc["resolution"].is<const char*>()){
+      server.send(400, "application/json", String("{\"ok\":false,\"status\":\"rejected\",\"error\":\"runtime resolution change is disabled; fixed at qvga (320x240)\"}"));
+      return;
+    }
+    req.has_resolution = true;
+    req.resolution = doc["resolution"].as<const char*>();
+  }
+  if(!doc["width"].isNull()){
+    if(!doc["width"].is<int>()){
+      server.send(400, "application/json", String("{\"ok\":false,\"status\":\"rejected\",\"error\":\"runtime resolution change is disabled; fixed at qvga (320x240)\"}"));
+      return;
+    }
+    req.has_width = true;
+    req.width = doc["width"].as<int>();
+  }
+  if(!doc["height"].isNull()){
+    if(!doc["height"].is<int>()){
+      server.send(400, "application/json", String("{\"ok\":false,\"status\":\"rejected\",\"error\":\"runtime resolution change is disabled; fixed at qvga (320x240)\"}"));
+      return;
+    }
+    req.has_height = true;
+    req.height = doc["height"].as<int>();
+  }
+
+  cctv_logic::StreamConfigResult res = cctv_streamer.updateStreamConfig(req);
+  JsonDocument resp;
+  const bool ok = (res.status == cctv_logic::StreamConfigStatus::Applied);
+  resp["ok"] = ok;
+  resp["status"] = ok ? "applied" : "rejected";
+  resp["clamped"] = res.clamped;
+  resp["resolution"] = cctv_logic::kFixedResolution;
+  resp["width"] = res.applied.width;
+  resp["height"] = res.applied.height;
+  resp["fps"] = res.applied.fps;
+  resp["quality"] = res.applied.quality;
+  if(!ok){
+    resp["error"] = res.error;
+  }
+
+  String out;
+  serializeJson(resp, out);
+  server.send(ok ? 200 : 400, "application/json", out);
+}
+#endif
+
 
 void init_web_server(void)
 {
@@ -594,6 +684,11 @@ void init_web_server(void)
   server.on("/config", HTTP_GET, handle_config_get);
   server.on("/config", HTTP_POST, handle_config_post);
   server.on("/config/restart", HTTP_POST, handle_config_restart);
+#ifdef CCTV_IDLE_MODE
+  server.on("/api/cctv/metrics", HTTP_GET, handle_cctv_metrics);
+  server.on("/api/cctv/metrics/reset", HTTP_POST, handle_cctv_metrics_reset);
+  server.on("/api/cctv/stream_config", HTTP_POST, handle_cctv_stream_config);
+#endif
 
   // Other
   //

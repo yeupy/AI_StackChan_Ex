@@ -30,6 +30,10 @@ void add_mod(ModBase* mod)
 
 ModBase* change_mod(bool reverse)
 {
+#ifdef CCTV_IDLE_MODE
+  (void)reverse;
+  return get_current_mod();
+#else
   ModBase* mod;
   avatar_fadeout(reverse);
   mod = modList[0];
@@ -47,6 +51,7 @@ ModBase* change_mod(bool reverse)
   avatar.setFaceOffsetX(0);
   mod->init();
   return mod;
+#endif
 }
 
 ModBase* get_current_mod(void)

@@ -1,0 +1,11 @@
+{
+  "name": "cctv_logic",
+  "version": "0.1.0",
+  "description": "Hardware-independent pure C++ logic for CoreS3 CCTV mode",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "includeDir": "include",
+    "srcDir": "src"
+  }
+}

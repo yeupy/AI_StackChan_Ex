@@ -92,10 +92,10 @@ document.addEventListener('DOMContentLoaded', function () {
     M5_SCS: {
       pins: [['Default', 7, 6]],
       offset: [0, 0],
-      center: [150, 85],
+      center: [162, 115],
       lower: [0, 0],
-      upper: [300, 90],
-      takaoBase: false
+      upper: [300, 122],
+      takaoBase: true
     }
   };
 
