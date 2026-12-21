@@ -22,11 +22,32 @@
    ```
    - `/dev/dri`가 없다면 `docker-compose.yml`의 `devices: [/dev/dri:/dev/dri]`를 주석 처리하고, `go2rtc/go2rtc.yaml`의 `stackchan` 스트림을 `stackchan_sw` (`libx264 -preset ultrafast`)로 변경합니다.
 
-### 1.2 컨테이너 기동 및 확인
+### 1.2 배포 절차 (`scp -O` + 재시작)
+저장소의 `nas/` 구성 파일을 SSH 별칭 `nas`의 `/volume1/docker/stackchan-cctv/`로 복사합니다. (`-O` 옵션은 Synology DSM 레거시 SCP 호환용입니다.)
+
 ```bash
-cd /volume1/docker/stackchan-cctv
-docker compose up -d --build
+# 1) 구성 파일 복사 (nas SSH 별칭 사용, 자격 증명/IP 하드코딩 금지)
+scp -O -r nas/docker-compose.yml nas/go2rtc nas/bridge nas/scripts nas:/volume1/docker/stackchan-cctv/
+# app.py만 수정한 경우 단일 파일 복사
+scp -O nas/bridge/app.py nas:/volume1/docker/stackchan-cctv/bridge/app.py
 ```
+
+### 1.3 컨테이너 기동 및 재시작
+최초 기동 또는 `Dockerfile`/`requirements.txt` 변경 시에는 빌드를 포함해 기동합니다.
+
+```bash
+ssh -t nas "cd /volume1/docker/stackchan-cctv && sudo docker compose up -d --build"
+```
+
+`./bridge/app.py`는 `:ro` 볼륨 마운트되어 있으므로 `app.py`만 수정한 경우 재빌드 없이 재시작만으로 반영됩니다.
+- **DSM UI**: **Container Manager → 프로젝트/컨테이너**에서 `stackchan-nas-bridge`(또는 `stackchan-go2rtc`) 재시작
+- **SSH CLI**:
+  ```bash
+  ssh -t nas "sudo docker restart stackchan-nas-bridge"
+  # go2rtc.yaml 변경 시
+  ssh -t nas "sudo docker restart stackchan-go2rtc"
+  ```
+
 - `go2rtc` 상태 확인: `http://<NAS_IP>:1984` (WebUI에서 `stackchan` 스트림 재생 확인)
 - `nas-bridge` 상태 확인: `http://<NAS_IP>:8088/health`
 - CoreS3 텔레메트리 확인: `http://<CORES3_IP>/api/cctv/metrics`

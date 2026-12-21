@@ -80,6 +80,9 @@ def _load_settings() -> dict:
         if os.path.exists(SETTINGS_PATH):
             with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
                 saved = json.load(f)
+                if not isinstance(saved, dict):
+                    logger.warning("[CFG] Invalid settings format in %s (expected JSON object)", SETTINGS_PATH)
+                    return cfg
                 if saved.get("avatar_face") in VALID_AVATAR_FACES:
                     cfg["avatar_face"] = saved["avatar_face"]
                 if saved.get("lcd_wake_mode") in VALID_WAKE_MODES:
@@ -113,7 +116,9 @@ def _load_settings() -> dict:
 
 def _save_settings() -> None:
     try:
-        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+        parent = os.path.dirname(SETTINGS_PATH)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
             json.dump(
                 {
@@ -1510,7 +1515,7 @@ async def reset_settings():
     except Exception:
         pass
     logger.info("[CFG] All settings reset to defaults")
-    return {"status": "ok", "settings": DEFAULT_SETTINGS}
+    return {"status": "ok", "settings": dict(DEFAULT_SETTINGS)}
 
 
 @app.get("/health")

@@ -1,64 +1,18 @@
 import json
-import sys
-import types
-from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
 
-try:
-    import cv2
+import app as bridge_app
 
-    HAS_REAL_CV2 = True
-except Exception:
-    HAS_REAL_CV2 = False
-    _stub = types.ModuleType("cv2")
-    _stub.data = types.SimpleNamespace(haarcascades="")
-
-    class _DummyCascade:
-        def __init__(self, *_a, **_kw):
-            pass
-
-        def detectMultiScale(self, *_a, **_kw):
-            return []
-
-    _stub.CascadeClassifier = _DummyCascade
-    sys.modules["cv2"] = _stub
-    cv2 = _stub
-
-BRIDGE_DIR = Path(__file__).resolve().parents[1]
-if str(BRIDGE_DIR) not in sys.path:
-    sys.path.insert(0, str(BRIDGE_DIR))
-
-import app as bridge_app  # noqa: E402
+HAS_REAL_CV2 = not getattr(cv2, "__is_stub__", False)
 
 
 def _make_jpeg(bgr: np.ndarray) -> bytes:
     ok, buf = cv2.imencode(".jpg", bgr)
     assert ok
     return buf.tobytes()
-
-
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    settings_file = tmp_path / "bridge_settings.json"
-    monkeypatch.setattr(bridge_app, "SETTINGS_PATH", str(settings_file))
-
-    async def fake_send_core_ptz(*_args, **_kwargs):
-        return {"applied": True, "mocked": True}
-
-    async def fake_send_core_event(*_args, **_kwargs):
-        return True
-
-    async def fake_fetch_core_home_pos(_client):
-        return (162, 115)
-
-    monkeypatch.setattr(bridge_app, "send_core_ptz", fake_send_core_ptz)
-    monkeypatch.setattr(bridge_app, "send_core_event", fake_send_core_event)
-    monkeypatch.setattr(bridge_app, "fetch_core_home_pos", fake_fetch_core_home_pos)
-
-    return TestClient(bridge_app.app)
 
 
 def test_health_and_control_ui_structure(client):
@@ -84,7 +38,7 @@ def test_health_and_control_ui_structure(client):
 def test_settings_update_persistence_and_reset(client, tmp_path):
     r1 = client.post("/api/wake_mode", json={"mode": "motion", "face_idle_timeout_sec": 15})
     assert r1.status_code == 200
-    assert r1.json()["lcd_wake_mode"] == "motion"
+    assert r1.json()["mode"] == "motion"
     assert r1.json()["face_idle_timeout_sec"] == 15
 
     r2 = client.post(
@@ -103,7 +57,7 @@ def test_settings_update_persistence_and_reset(client, tmp_path):
     )
     assert r2.status_code == 200
     body = r2.json()
-    assert body["tracking_mode"] == "face"
+    assert body["mode"] == "face"
     assert body["invert_pan"] is True
     assert body["motion_edge_margin_pct"] == 25
     assert body["track_home_timeout_sec"] == 45
