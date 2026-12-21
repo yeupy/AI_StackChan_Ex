@@ -710,7 +710,7 @@ void setup()
   Serial.printf("Key: %s\n", wifi_info->password.length() > 0 ? "(set)" : "(empty)");
 
   if(!full_config_loaded){
-#if defined(REALTIME_API)
+#if defined(REALTIME_API) || defined(CCTV_IDLE_MODE)
     Serial.println("Full config set is missing. Starting config web flow.");
     if(connect_wifi_from_yaml(wifi_info)){
       start_config_web_server_sta();
