@@ -203,3 +203,17 @@ def test_cores3_httpx_helpers_use_env_base_url(settings_file, monkeypatch):
     assert calls[0][0:2] == ("POST", "http://192.0.2.55:8080/api/cctv/event")
     assert calls[1][0:2] == ("GET", "http://192.0.2.55:8080/config")
     assert calls[2][0:2] == ("POST", "http://192.0.2.55:8080/api/cctv/ptz")
+
+
+def test_shared_http_client_reuse_and_close(settings_file, mocked_http_calls):
+    c1 = bridge_app.get_http_client()
+    c2 = bridge_app.get_http_client()
+    assert c1 is c2
+    assert c1.is_closed is False
+
+    asyncio.run(bridge_app.close_http_client())
+    assert c1.is_closed is True
+
+    c3 = bridge_app.get_http_client()
+    assert c3 is not c1
+    assert c3.is_closed is False

@@ -195,6 +195,35 @@ latest_vision_info: dict = {
     "in_servo_mask": False,
 }
 onvif_trace: list = []
+_shared_http_client: Optional[httpx.AsyncClient] = None
+
+
+def get_http_client() -> httpx.AsyncClient:
+    """Return a shared AsyncClient to avoid per-request client setup and keep-alive churn."""
+    global _shared_http_client
+    if _shared_http_client is None or getattr(_shared_http_client, "is_closed", False):
+        _shared_http_client = httpx.AsyncClient(
+            limits=httpx.Limits(max_keepalive_connections=8, max_connections=16)
+        )
+    return _shared_http_client
+
+
+async def close_http_client() -> None:
+    global _shared_http_client
+    client = _shared_http_client
+    _shared_http_client = None
+    if client is not None and not getattr(client, "is_closed", False):
+        await client.aclose()
+
+
+def _decode_preview_frame(jpeg_bytes: bytes) -> Optional[np.ndarray]:
+    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if bgr is None:
+        return None
+    return cv2.resize(bgr, (320, 240))
+
+
 stats = {
     "snapshots_ok": 0,
     "snapshots_err": 0,
@@ -272,7 +301,8 @@ async def lost_target_search_sequence(dir_pan: int, dir_tilt: int) -> None:
             await send_core_event(client, face_detected=False, motion_detected=True, expression=expr)
 
     try:
-        async with httpx.AsyncClient() as client:
+        client = get_http_client()
+        if True:
             # Start search: LCD ON + doubt expression
             await show_search_expr(client, "doubt")
 
@@ -600,10 +630,7 @@ async def detection_worker(stop_event: asyncio.Event) -> None:
                         consecutive_face_hits = 0
                         small_bgr = None
                         if live_monitor_enabled and (now - latest_debug_requested_ts) < 10.0:
-                            arr = np.frombuffer(resp.content, dtype=np.uint8)
-                            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                            if bgr is not None:
-                                small_bgr = cv2.resize(bgr, (320, 240))
+                            small_bgr = await asyncio.to_thread(_decode_preview_frame, resp.content)
                     else:
                         (
                             raw_face,
@@ -928,24 +955,24 @@ async def continuous_ptz_loop(vx: float, vy: float) -> None:
     step_duration_ms = max(150, int(PTZ_CONT_INTERVAL_SEC * 950))
 
     try:
-        async with httpx.AsyncClient() as client:
-            while time.monotonic() < deadline:
-                t0 = time.monotonic()
-                refresh_manual_ptz_hold(reason="onvif_ContinuousMove")
-                ack = await send_core_ptz(client, "manual_ptz", "relative", pan_step, tilt_step, step_duration_ms)
-                if ack.get("applied"):
-                    cur_pos = (ack.get("current_pan"), ack.get("current_tilt"))
-                    if prev_pos is not None and cur_pos == prev_pos:
-                        stagnant_count += 1
-                        if stagnant_count >= 2:
-                            logger.info("[PTZ] ContinuousMove reached servo limit at %s", cur_pos)
-                            break
-                    else:
-                        stagnant_count = 0
-                    prev_pos = cur_pos
-                elapsed = time.monotonic() - t0
-                sleep_sec = max(0.05, PTZ_CONT_INTERVAL_SEC - elapsed)
-                await asyncio.sleep(sleep_sec)
+        client = get_http_client()
+        while time.monotonic() < deadline:
+            t0 = time.monotonic()
+            refresh_manual_ptz_hold(reason="onvif_ContinuousMove")
+            ack = await send_core_ptz(client, "manual_ptz", "relative", pan_step, tilt_step, step_duration_ms)
+            if ack.get("applied"):
+                cur_pos = (ack.get("current_pan"), ack.get("current_tilt"))
+                if prev_pos is not None and cur_pos == prev_pos:
+                    stagnant_count += 1
+                    if stagnant_count >= 2:
+                        logger.info("[PTZ] ContinuousMove reached servo limit at %s", cur_pos)
+                        break
+                else:
+                    stagnant_count = 0
+                prev_pos = cur_pos
+            elapsed = time.monotonic() - t0
+            sleep_sec = max(0.05, PTZ_CONT_INTERVAL_SEC - elapsed)
+            await asyncio.sleep(sleep_sec)
     except asyncio.CancelledError:
         logger.debug("[PTZ] ContinuousMove stopped")
         raise
@@ -954,6 +981,7 @@ async def continuous_ptz_loop(vx: float, vy: float) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     stop_event = asyncio.Event()
+    get_http_client()
     worker_task = asyncio.create_task(detection_worker(stop_event))
     try:
         yield
@@ -962,6 +990,7 @@ async def lifespan(_app: FastAPI):
         stop_continuous_ptz()
         stop_event.set()
         await worker_task
+        await close_http_client()
 
 
 app = FastAPI(title="StackChan NAS Bridge (Phase 1)", lifespan=lifespan)
@@ -1311,10 +1340,10 @@ async def set_avatar_face(request: Request):
     if face not in VALID_AVATAR_FACES:
         raise HTTPException(status_code=400, detail=f"face must be one of {VALID_AVATAR_FACES}")
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(f"{CORES3_BASE_URL}/api/cctv/face", json={"face": face}, timeout=4.0)
-            if resp.status_code != 200:
-                raise HTTPException(status_code=502, detail=f"CoreS3 HTTP {resp.status_code}: {resp.text[:120]}")
+        client = get_http_client()
+        resp = await client.post(f"{CORES3_BASE_URL}/api/cctv/face", json={"face": face}, timeout=4.0)
+        if resp.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"CoreS3 HTTP {resp.status_code}: {resp.text[:120]}")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1333,15 +1362,15 @@ async def trigger_avatar_expression(request: Request):
         raise HTTPException(status_code=400, detail=f"expression must be one of {VALID_EXPRESSIONS}")
     duration_ms = max(500, min(30000, int(body.get("duration_ms", 3000))))
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                f"{CORES3_BASE_URL}/api/cctv/expression",
-                json={"expression": expr, "duration_ms": duration_ms},
-                timeout=4.0,
-            )
-            if resp.status_code != 200:
-                raise HTTPException(status_code=502, detail=f"CoreS3 HTTP {resp.status_code}: {resp.text[:120]}")
-            return resp.json()
+        client = get_http_client()
+        resp = await client.post(
+            f"{CORES3_BASE_URL}/api/cctv/expression",
+            json={"expression": expr, "duration_ms": duration_ms},
+            timeout=4.0,
+        )
+        if resp.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"CoreS3 HTTP {resp.status_code}: {resp.text[:120]}")
+        return resp.json()
     except HTTPException:
         raise
     except Exception as exc:
@@ -1476,10 +1505,10 @@ async def trigger_core_restart():
     stop_lost_search()
     stop_continuous_ptz()
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(f"{CORES3_BASE_URL}/config/restart", timeout=4.0)
-            logger.info("[SYS] CoreS3 restart requested -> HTTP %d", resp.status_code)
-            return {"status": "ok", "cores3_http": resp.status_code}
+        client = get_http_client()
+        resp = await client.post(f"{CORES3_BASE_URL}/config/restart", timeout=4.0)
+        logger.info("[SYS] CoreS3 restart requested -> HTTP %d", resp.status_code)
+        return {"status": "ok", "cores3_http": resp.status_code}
     except Exception as exc:
         logger.warning("[SYS] CoreS3 restart request error: %s", exc)
         raise HTTPException(status_code=502, detail=str(exc))
@@ -1510,8 +1539,8 @@ async def reset_settings():
     next_boredom_ts = time.monotonic() + _next_boredom_delay()
     _save_settings()
     try:
-        async with httpx.AsyncClient() as client:
-            await client.post(f"{CORES3_BASE_URL}/api/cctv/face", json={"face": avatar_face}, timeout=3.0)
+        client = get_http_client()
+        await client.post(f"{CORES3_BASE_URL}/api/cctv/face", json={"face": avatar_face}, timeout=3.0)
     except Exception:
         pass
     logger.info("[CFG] All settings reset to defaults")
@@ -1556,8 +1585,8 @@ async def manual_ptz_http(request: Request):
     tilt = int(body.get("tilt", 0))
     duration_ms = int(body.get("duration_ms", 400))
     refresh_manual_ptz_hold("http_manual_ptz")
-    async with httpx.AsyncClient() as client:
-        ack = await send_core_ptz(client, "manual_ptz", mode, pan, tilt, duration_ms)
+    client = get_http_client()
+    ack = await send_core_ptz(client, "manual_ptz", mode, pan, tilt, duration_ms)
     return {
         "nas_ptz_hold_rem_sec": round(ptz_hold_remaining(), 2),
         "core_ack": ack,
@@ -1955,9 +1984,9 @@ async def onvif_handler(request: Request):
     if action == "GotoHomePosition":
         stop_continuous_ptz()
         refresh_manual_ptz_hold(reason="onvif_GotoHomePosition")
-        async with httpx.AsyncClient() as client:
-            hx, hy = await fetch_core_home_pos(client)
-            await send_core_ptz(client, "manual_ptz", "absolute", hx, hy, 400)
+        client = get_http_client()
+        hx, hy = await fetch_core_home_pos(client)
+        await send_core_ptz(client, "manual_ptz", "absolute", hx, hy, 400)
         return soap_envelope("<tptz:GotoHomePositionResponse/>")
 
     if action == "GetPresets":
@@ -1995,8 +2024,8 @@ async def onvif_handler(request: Request):
             tilt_val = int(round(90.0 - ay * 30.0))
             mode = "absolute"
 
-        async with httpx.AsyncClient() as client:
-            await send_core_ptz(client, "manual_ptz", mode, pan_val, tilt_val, 350)
+        client = get_http_client()
+        await send_core_ptz(client, "manual_ptz", mode, pan_val, tilt_val, 350)
 
         return soap_envelope(f"<tptz:{action}Response/>")
 

@@ -54,12 +54,16 @@ class _FakeAsyncClient:
         self._calls = calls
         self._get_payload = get_payload
         self._post_payload = post_payload
+        self.is_closed = False
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *_exc):
         return False
+
+    async def aclose(self):
+        self.is_closed = True
 
     async def get(self, url: str, **kwargs):
         self._calls.append(("GET", url, kwargs))
@@ -93,6 +97,7 @@ def _restore_default_globals(monkeypatch):
     monkeypatch.setattr(bridge_app, "next_boredom_ts", 0.0)
     monkeypatch.setattr(bridge_app, "at_home_position", True)
     monkeypatch.setattr(bridge_app, "tracking_active_target", "idle")
+    monkeypatch.setattr(bridge_app, "_shared_http_client", None)
 
 
 @pytest.fixture()
